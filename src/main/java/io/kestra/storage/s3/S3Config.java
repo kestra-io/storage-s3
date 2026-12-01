@@ -22,6 +22,10 @@ public interface S3Config {
     @PluginProperty(group = "connection")
     String getRegion();
 
+    @Schema(
+        title = "The S3 endpoint URL to connect to.",
+        description = "Leave unset for Amazon S3, where the default endpoint for the region is used. Set it to the endpoint URL of an S3-compatible object store to use that store instead."
+    )
     @PluginProperty(group = "connection")
     String getEndpoint();
 

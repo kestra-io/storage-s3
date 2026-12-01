@@ -9,6 +9,10 @@ import software.amazon.awssdk.auth.credentials.AwsCredentials;
 import software.amazon.awssdk.auth.credentials.AwsCredentialsProvider;
 import software.amazon.awssdk.auth.credentials.DefaultCredentialsProvider;
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
+import software.amazon.awssdk.awscore.AwsRequestOverrideConfiguration;
+import software.amazon.awssdk.core.ApiName;
+import software.amazon.awssdk.core.client.config.ClientOverrideConfiguration;
+import software.amazon.awssdk.core.client.config.SdkAdvancedClientOption;
 import software.amazon.awssdk.http.apache.ApacheHttpClient;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.s3.S3AsyncClient;
@@ -22,9 +26,12 @@ import software.amazon.awssdk.services.sts.model.AssumeRoleRequest;
 
 public final class S3ClientFactory {
 
+    private static final String USER_AGENT_NAME = "kestra-storage-s3";
+
     public static S3Client getS3Client(final S3Config s3Config) {
         S3ClientBuilder clientBuilder = S3Client
             .builder()
+            .overrideConfiguration(userAgentConfig())
             // Use the httpClientBuilder to delegate the lifecycle management of the HTTP client to the AWS SDK
             .httpClientBuilder(serviceDefaults -> ApacheHttpClient.builder().build());
 
@@ -40,6 +47,29 @@ public final class S3ClientFactory {
             .forcePathStyle(s3Config.isForcePathStyle())
             .credentialsProvider(getCredentials(s3Config))
             .build();
+    }
+
+    private static ClientOverrideConfiguration userAgentConfig() {
+        return ClientOverrideConfiguration.builder()
+            .putAdvancedOption(SdkAdvancedClientOption.USER_AGENT_SUFFIX, USER_AGENT_NAME + "/" + version())
+            .build();
+    }
+
+    // The CRT async client builder has no client-level override, so tag its requests instead.
+    static AwsRequestOverrideConfiguration userAgentRequestConfig() {
+        return AwsRequestOverrideConfiguration.builder()
+            .addApiName(
+                ApiName.builder()
+                    .name(USER_AGENT_NAME)
+                    .version(version())
+                    .build()
+            )
+            .build();
+    }
+
+    private static String version() {
+        final String version = S3ClientFactory.class.getPackage().getImplementationVersion();
+        return version != null && !version.isEmpty() ? version : "dev";
     }
 
     public static S3AsyncClient getAsyncS3Client(final S3Config s3Config) {
