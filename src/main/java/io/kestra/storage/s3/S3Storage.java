@@ -116,6 +116,11 @@ public class S3Storage implements S3Config, StorageInterface {
     @Getter(AccessLevel.NONE)
     private StsClient stsClient;
 
+    // Exchanges the web identity token through the proxy for the AssumeRole source credentials
+    @Hidden
+    @Getter(AccessLevel.NONE)
+    private StsClient webIdentityStsClient;
+
     @Hidden
     @Getter(AccessLevel.NONE)
     private final AtomicBoolean crtShutdownRefAcquired = new AtomicBoolean(false);
@@ -134,9 +139,11 @@ public class S3Storage implements S3Config, StorageInterface {
         crtShutdownRefAcquired.set(true);
 
         try {
-            this.stsClient = S3ClientFactory.getStsClient(this);
-            this.s3Client = S3ClientFactory.getS3Client(this, stsClient);
-            this.s3AsyncClient = S3ClientFactory.getAsyncS3Client(this, stsClient);
+            var proxy = S3ProxySettings.resolve(getProxy());
+            this.webIdentityStsClient = S3ClientFactory.getWebIdentityStsClient(this, proxy);
+            this.stsClient = S3ClientFactory.getStsClient(this, proxy, webIdentityStsClient);
+            this.s3Client = S3ClientFactory.getS3Client(this, proxy, stsClient);
+            this.s3AsyncClient = S3ClientFactory.getAsyncS3Client(this, proxy, stsClient);
 
             if (s3FilesCompatible) {
                 enableBucketVersioning();
@@ -1030,6 +1037,14 @@ public class S3Storage implements S3Config, StorageInterface {
                 this.stsClient.close();
             } catch (Exception e) {
                 LOG.warn("Failed to close the STS client", e);
+            }
+        }
+
+        if (this.webIdentityStsClient != null) {
+            try {
+                this.webIdentityStsClient.close();
+            } catch (Exception e) {
+                LOG.warn("Failed to close the web identity STS client", e);
             }
         }
 

@@ -249,6 +249,44 @@ class S3StorageProxyTest {
     }
 
     @Test
+    void feedsTheAssumeRoleFromAProxiedWebIdentityExchange(@TempDir Path tmp) throws IOException {
+        var tokenFile = Files.writeString(tmp.resolve("token"), "web-identity-token");
+        var accessKey = System.clearProperty("aws.accessKeyId");
+        var secretKey = System.clearProperty("aws.secretAccessKey");
+        System.setProperty("aws.webIdentityTokenFile", tokenFile.toString());
+        System.setProperty("aws.roleArn", "arn:aws:iam::000000000000:role/web-identity");
+        try (var proxy = proxy(true)) {
+            var storage = storage(proxyConfiguration(proxy.port(), PASSWORD))
+                .accessKey(null)
+                .secretKey(null)
+                .endpoint("http://" + S3_HOST + ":4566")
+                .stsRoleArn("arn:aws:iam::000000000000:role/test")
+                .stsEndpointOverride("http://" + STS_HOST + ":4566")
+                .build();
+            storage.init();
+            try {
+                try {
+                    storage.exists(MAIN, null, URI.create("/proxy/missing.txt"));
+                } catch (Exception ignored) {
+                    // LocalStack may refuse the fake token
+                }
+            } finally {
+                storage.close();
+            }
+
+            // one POST for the web identity exchange, one for the AssumeRole it feeds: both must go through the proxy
+            var stsPosts = proxy.requests().stream().filter(r -> r.method().equals("POST") && r.target().contains(STS_HOST)).count();
+            assertThat(stsPosts >= 2, is(true));
+            assertThat(proxy.requests().stream().allMatch(TestHttpProxy.Request::authenticated), is(true));
+        } finally {
+            System.clearProperty("aws.webIdentityTokenFile");
+            System.clearProperty("aws.roleArn");
+            System.setProperty("aws.accessKeyId", accessKey);
+            System.setProperty("aws.secretAccessKey", secretKey);
+        }
+    }
+
+    @Test
     void rejectsSocks() {
         var socks = ProxyConfiguration.builder()
             .type(Property.ofValue(Proxy.Type.SOCKS))

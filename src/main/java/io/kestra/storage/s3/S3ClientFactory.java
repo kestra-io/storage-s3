@@ -6,12 +6,13 @@ import java.util.Optional;
 import org.apache.commons.lang3.StringUtils;
 
 import jakarta.annotation.Nullable;
+import software.amazon.awssdk.auth.credentials.AnonymousCredentialsProvider;
 import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
 import software.amazon.awssdk.auth.credentials.AwsCredentials;
 import software.amazon.awssdk.auth.credentials.AwsCredentialsProvider;
 import software.amazon.awssdk.auth.credentials.AwsCredentialsProviderChain;
-import software.amazon.awssdk.auth.credentials.DefaultCredentialsProvider;
 import software.amazon.awssdk.auth.credentials.ContainerCredentialsProvider;
+import software.amazon.awssdk.auth.credentials.DefaultCredentialsProvider;
 import software.amazon.awssdk.auth.credentials.EnvironmentVariableCredentialsProvider;
 import software.amazon.awssdk.auth.credentials.InstanceProfileCredentialsProvider;
 import software.amazon.awssdk.auth.credentials.ProfileCredentialsProvider;
@@ -37,24 +38,38 @@ import software.amazon.awssdk.services.sts.model.AssumeRoleRequest;
 public final class S3ClientFactory {
 
     /**
-     * Builds the STS client shared by the credential providers, or {@code null} when none needs one. The caller owns it and must close it:
-     * the credential providers do not close the client they are given.
+     * Builds the anonymous STS client that exchanges the web identity token, or {@code null} when none is needed: it is only
+     * needed to feed an AssumeRole through a proxy, which the SDK would otherwise resolve unproxied. The caller owns it and must close it.
      */
     @Nullable
-    public static StsClient getStsClient(final S3Config s3Config) {
-        var proxy = S3ProxySettings.resolve(s3Config.getProxy());
-        if (StringUtils.isNotEmpty(s3Config.getStsRoleArn())) {
-            return stsClient(s3Config, proxy);
-        }
-        if (!hasStaticCredentials(s3Config) && proxy.isPresent() && hasWebIdentity()) {
-            return stsClient(s3Config, proxy);
+    public static StsClient getWebIdentityStsClient(final S3Config s3Config, final Optional<S3ProxySettings> proxy) {
+        if (StringUtils.isNotEmpty(s3Config.getStsRoleArn()) && proxy.isPresent() && !hasStaticCredentials(s3Config) && hasWebIdentity()) {
+            return stsClient(s3Config, proxy, AnonymousCredentialsProvider.create());
         }
         return null;
     }
 
-    public static S3Client getS3Client(final S3Config s3Config, @Nullable final StsClient stsClient) {
-        var proxy = S3ProxySettings.resolve(s3Config.getProxy());
+    /**
+     * Builds the STS client shared by the credential providers, or {@code null} when none needs one. The caller owns it and must close it:
+     * the credential providers do not close the client they are given.
+     *
+     * @param webIdentityStsClient The client from {@link #getWebIdentityStsClient}, used for the AssumeRole source credentials.
+     */
+    @Nullable
+    public static StsClient getStsClient(final S3Config s3Config, final Optional<S3ProxySettings> proxy, @Nullable final StsClient webIdentityStsClient) {
+        if (StringUtils.isNotEmpty(s3Config.getStsRoleArn())) {
+            AwsCredentialsProvider source = webIdentityStsClient == null
+                ? null
+                : StsWebIdentityTokenFileCredentialsProvider.builder().stsClient(webIdentityStsClient).build();
+            return stsClient(s3Config, proxy, source);
+        }
+        if (!hasStaticCredentials(s3Config) && proxy.isPresent() && hasWebIdentity()) {
+            return stsClient(s3Config, proxy, null);
+        }
+        return null;
+    }
 
+    public static S3Client getS3Client(final S3Config s3Config, final Optional<S3ProxySettings> proxy, @Nullable final StsClient stsClient) {
         S3ClientBuilder clientBuilder = S3Client
             .builder()
             // Use the httpClientBuilder to delegate the lifecycle management of the HTTP client to the AWS SDK
@@ -74,9 +89,7 @@ public final class S3ClientFactory {
             .build();
     }
 
-    public static S3AsyncClient getAsyncS3Client(final S3Config s3Config, @Nullable final StsClient stsClient) {
-        var proxy = S3ProxySettings.resolve(s3Config.getProxy());
-
+    public static S3AsyncClient getAsyncS3Client(final S3Config s3Config, final Optional<S3ProxySettings> proxy, @Nullable final StsClient stsClient) {
         S3CrtAsyncClientBuilder clientBuilder = S3AsyncClient.crtBuilder();
         if (proxy.isPresent()) {
             clientBuilder.httpConfiguration(crtHttpConfiguration(proxy.get()));
@@ -150,9 +163,7 @@ public final class S3ClientFactory {
             return staticCredentialsProvider(config);
         }
 
-        // The DefaultCredentialsProvider builds its own STS client for web identity (EKS IRSA), which would bypass the explicit proxy.
-        // The chain below is the default one (sdk 2.42.0) with the web identity provider swapped for the proxied one, and without the
-        // DefaultCredentialsProvider as a last resort: it would retry web identity unproxied if the proxied call fails.
+        // default chain (sdk 2.42.0) with a proxied web identity and no unproxied fallback
         if (stsClient != null) {
             return AwsCredentialsProviderChain.of(
                 SystemPropertyCredentialsProvider.create(),
@@ -168,12 +179,6 @@ public final class S3ClientFactory {
         return DefaultCredentialsProvider.builder().build();
     }
 
-    /**
-     * Factory method for constructing a new {@link StaticCredentialsProvider} for the given config.
-     *
-     * @param config The S3Config.
-     * @return a new {@link StaticCredentialsProvider}.
-     */
     private static boolean hasStaticCredentials(final S3Config config) {
         return StringUtils.isNotEmpty(config.getAccessKey()) && StringUtils.isNotEmpty(config.getSecretKey());
     }
@@ -184,6 +189,12 @@ public final class S3ClientFactory {
             && SdkSystemSetting.AWS_ROLE_ARN.getStringValue().isPresent();
     }
 
+    /**
+     * Factory method for constructing a new {@link StaticCredentialsProvider} for the given config.
+     *
+     * @param config The S3Config.
+     * @return a new {@link StaticCredentialsProvider}.
+     */
     private static StaticCredentialsProvider staticCredentialsProvider(final S3Config config) {
         final AwsCredentials credentials = AwsBasicCredentials.create(
             config.getAccessKey(),
@@ -221,10 +232,14 @@ public final class S3ClientFactory {
      *
      * @param config The S3Config.
      * @param proxy  The resolved proxy.
+     * @param credentialsProvider The credentials of the client, or {@code null} for the SDK default chain.
      * @return a new {@link StsClient}.
      */
-    private static StsClient stsClient(final S3Config config, final Optional<S3ProxySettings> proxy) {
+    private static StsClient stsClient(final S3Config config, final Optional<S3ProxySettings> proxy, @Nullable final AwsCredentialsProvider credentialsProvider) {
         StsClientBuilder builder = StsClient.builder();
+        if (credentialsProvider != null) {
+            builder.credentialsProvider(credentialsProvider);
+        }
         if (proxy.isPresent()) {
             builder.httpClientBuilder(serviceDefaults -> apacheHttpClient(proxy));
         }

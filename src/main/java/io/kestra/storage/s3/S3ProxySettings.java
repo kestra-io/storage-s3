@@ -1,6 +1,7 @@
 package io.kestra.storage.s3;
 
 import java.net.Proxy;
+import java.util.Arrays;
 import java.util.Map;
 import java.util.Optional;
 
@@ -37,12 +38,12 @@ record S3ProxySettings(String host, int port, String scheme, String username, St
             return Optional.empty();
         }
 
-        var rType = read(proxy.getType(), Proxy.Type.class);
-        var rAddress = read(proxy.getAddress(), String.class);
+        var rType = read("type", proxy.getType(), Proxy.Type.class);
+        var rAddress = read("address", proxy.getAddress(), String.class);
         if (rType == null || rType == Proxy.Type.DIRECT || StringUtils.isBlank(rAddress)) {
             if (!StringUtils.isBlank(rAddress)) {
                 // host and port only: never the credentials
-                var rPort = read(proxy.getPort(), Integer.class);
+                var rPort = read("port", proxy.getPort(), Integer.class);
                 LOG.warn("S3 storage proxy ignored: type is DIRECT, set type: HTTP to use {}:{}", rAddress.trim(), rPort);
             }
             return Optional.empty();
@@ -51,13 +52,13 @@ record S3ProxySettings(String host, int port, String scheme, String username, St
             throw new IllegalArgumentException("S3 storage proxy: only HTTP proxies are supported, got SOCKS");
         }
 
-        var rPort = read(proxy.getPort(), Integer.class);
+        var rPort = read("port", proxy.getPort(), Integer.class);
         if (rPort == null || rPort < 1 || rPort > 65535) {
             throw new IllegalArgumentException("S3 storage proxy: port is required when address is set, and must be between 1 and 65535");
         }
 
-        var rUsername = read(proxy.getUsername(), String.class);
-        var rPassword = read(proxy.getPassword(), String.class);
+        var rUsername = read("username", proxy.getUsername(), String.class);
+        var rPassword = read("password", proxy.getPassword(), String.class);
         if (StringUtils.isEmpty(rUsername) != StringUtils.isEmpty(rPassword)) {
             throw new IllegalArgumentException("S3 storage proxy: username and password must be set together");
         }
@@ -73,15 +74,24 @@ record S3ProxySettings(String host, int port, String scheme, String username, St
         return username != null;
     }
 
-    private static <T> T read(Property<T> property, Class<T> clazz) {
+    private static <T> T read(String field, Property<T> property, Class<T> clazz) {
         if (property == null) {
             return null;
         }
         try {
             return Property.as(property, AS_IS, clazz);
         } catch (IllegalVariableEvaluationException e) {
-            throw new IllegalArgumentException("S3 storage proxy: invalid value, " + e.getMessage(), e);
+            // no cause for the password: the parser message may echo the value
+            var message = "S3 storage proxy: invalid " + field + ", expected " + expected(clazz);
+            throw "password".equals(field) ? new IllegalArgumentException(message) : new IllegalArgumentException(message, e);
         }
+    }
+
+    private static String expected(Class<?> clazz) {
+        if (clazz.isEnum()) {
+            return "one of " + Arrays.toString(clazz.getEnumConstants());
+        }
+        return Integer.class.equals(clazz) ? "an integer" : "a string";
     }
 
     @Override

@@ -52,6 +52,21 @@ class S3ProxySettingsTest {
     }
 
     @Test
+    void namesTheInvalidField() throws IOException {
+        var proxy = yaml("""
+            type: HTTP
+            address: proxy.example.com
+            port: abc
+            username: user
+            password: s3cret-pw
+            """);
+
+        var e = assertThrows(IllegalArgumentException.class, () -> S3ProxySettings.resolve(proxy));
+        assertThat(e.getMessage(), containsString("invalid port, expected an integer"));
+        assertThat(e.getMessage(), not(containsString("s3cret-pw")));
+    }
+
+    @Test
     void typeDefaultsToNoProxy() throws IOException {
         assertThat(S3ProxySettings.resolve(yaml("""
             address: proxy.example.com
