@@ -27,6 +27,7 @@ import org.slf4j.LoggerFactory;
 
 import com.google.common.annotations.VisibleForTesting;
 
+import io.kestra.core.http.client.configurations.ProxyConfiguration;
 import io.kestra.core.models.annotations.Plugin;
 import io.kestra.core.storages.FileAttributes;
 import io.kestra.core.storages.StorageInterface;
@@ -75,6 +76,9 @@ public class S3Storage implements S3Config, StorageInterface {
     private String region;
     private String endpoint;
     private String path;
+
+    private ProxyConfiguration proxy;
+
     // Configuration for StaticCredentialsProvider
     private String accessKey;
     private String secretKey;
