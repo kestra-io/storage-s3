@@ -8,6 +8,7 @@ import java.io.OutputStream;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Base64;
@@ -104,7 +105,7 @@ final class TestHttpProxy implements Closeable {
     }
 
     private void forward(Socket client, InputStream in, OutputStream out, String[] requestLine, List<String> headers) throws IOException {
-        var uri = java.net.URI.create(requestLine[1]);
+        var uri = URI.create(requestLine[1]);
         var path = (uri.getRawPath().isEmpty() ? "/" : uri.getRawPath()) + (uri.getRawQuery() == null ? "" : "?" + uri.getRawQuery());
 
         // one request per connection, so that every request is parsed and recorded

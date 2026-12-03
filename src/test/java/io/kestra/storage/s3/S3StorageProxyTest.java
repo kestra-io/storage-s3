@@ -5,11 +5,14 @@ import java.io.IOException;
 import java.net.Proxy;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
+import org.junit.jupiter.api.io.TempDir;
 import org.testcontainers.containers.localstack.LocalStackContainer;
 import org.testcontainers.utility.DockerImageName;
 
@@ -205,6 +208,43 @@ class S3StorageProxyTest {
 
             assertThat(via(proxy, "POST", STS_HOST), is(true));
             assertThat(via(proxy, "HEAD", S3_HOST), is(true));
+        }
+    }
+
+    @Test
+    void exchangesTheWebIdentityTokenThroughTheProxy(@TempDir Path tmp) throws IOException {
+        var tokenFile = Files.writeString(tmp.resolve("token"), "web-identity-token");
+        // the static system-property credentials would win the chain before web identity
+        var accessKey = System.clearProperty("aws.accessKeyId");
+        var secretKey = System.clearProperty("aws.secretAccessKey");
+        System.setProperty("aws.webIdentityTokenFile", tokenFile.toString());
+        System.setProperty("aws.roleArn", "arn:aws:iam::000000000000:role/test");
+        try (var proxy = proxy(true)) {
+            var storage = storage(proxyConfiguration(proxy.port(), PASSWORD))
+                .accessKey(null)
+                .secretKey(null)
+                .endpoint("http://" + S3_HOST + ":4566")
+                .stsEndpointOverride("http://" + STS_HOST + ":4566")
+                .build();
+            storage.init();
+            try {
+                // the outcome of the S3 call does not matter, only that the token exchange went through the proxy
+                try {
+                    storage.exists(MAIN, null, URI.create("/proxy/missing.txt"));
+                } catch (Exception ignored) {
+                    // LocalStack may refuse the fake token
+                }
+            } finally {
+                storage.close();
+            }
+
+            assertThat(via(proxy, "POST", STS_HOST), is(true));
+            assertThat(proxy.requests().stream().allMatch(TestHttpProxy.Request::authenticated), is(true));
+        } finally {
+            System.clearProperty("aws.webIdentityTokenFile");
+            System.clearProperty("aws.roleArn");
+            System.setProperty("aws.accessKeyId", accessKey);
+            System.setProperty("aws.secretAccessKey", secretKey);
         }
     }
 

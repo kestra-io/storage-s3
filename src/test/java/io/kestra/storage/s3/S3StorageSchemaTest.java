@@ -28,6 +28,7 @@ class S3StorageSchemaTest {
         var properties = (Map<String, Object>) schema.get("properties");
         assertThat(properties, not(hasKey("s3Client")));
         assertThat(properties, not(hasKey("s3AsyncClient")));
+        assertThat(properties, not(hasKey("stsClient")));
     }
 
     @SuppressWarnings("unchecked")

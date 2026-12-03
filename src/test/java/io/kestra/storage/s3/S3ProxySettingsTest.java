@@ -5,6 +5,7 @@ import java.io.IOException;
 import org.junit.jupiter.api.Test;
 
 import io.kestra.core.http.client.configurations.ProxyConfiguration;
+import io.kestra.core.models.property.Property;
 import io.kestra.core.serializers.JacksonMapper;
 
 import static org.hamcrest.MatcherAssert.assertThat;
@@ -56,6 +57,17 @@ class S3ProxySettingsTest {
             address: proxy.example.com
             port: 3128
             """)).isPresent(), is(false));
+    }
+
+    @Test
+    void nullTypeMeansNoProxy() {
+        var proxy = ProxyConfiguration.builder()
+            .type(null)
+            .address(Property.ofValue("proxy.example.com"))
+            .port(Property.ofValue(3128))
+            .build();
+
+        assertThat(S3ProxySettings.resolve(proxy).isPresent(), is(false));
     }
 
     @Test

@@ -49,6 +49,7 @@ import software.amazon.awssdk.crt.CRT;
 import software.amazon.awssdk.services.s3.S3AsyncClient;
 import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.s3.model.*;
+import software.amazon.awssdk.services.sts.StsClient;
 import software.amazon.awssdk.transfer.s3.S3TransferManager;
 import software.amazon.awssdk.transfer.s3.model.Download;
 import software.amazon.awssdk.transfer.s3.model.DownloadRequest;
@@ -110,6 +111,11 @@ public class S3Storage implements S3Config, StorageInterface {
     @Getter(AccessLevel.PRIVATE)
     private S3AsyncClient s3AsyncClient;
 
+    // Shared by the credential providers, which do not close it
+    @Hidden
+    @Getter(AccessLevel.NONE)
+    private StsClient stsClient;
+
     @Hidden
     @Getter(AccessLevel.NONE)
     private final AtomicBoolean crtShutdownRefAcquired = new AtomicBoolean(false);
@@ -128,8 +134,9 @@ public class S3Storage implements S3Config, StorageInterface {
         crtShutdownRefAcquired.set(true);
 
         try {
-            this.s3Client = S3ClientFactory.getS3Client(this);
-            this.s3AsyncClient = S3ClientFactory.getAsyncS3Client(this);
+            this.stsClient = S3ClientFactory.getStsClient(this);
+            this.s3Client = S3ClientFactory.getS3Client(this, stsClient);
+            this.s3AsyncClient = S3ClientFactory.getAsyncS3Client(this, stsClient);
 
             if (s3FilesCompatible) {
                 enableBucketVersioning();
@@ -1015,6 +1022,14 @@ public class S3Storage implements S3Config, StorageInterface {
                 this.s3AsyncClient.close();
             } catch (Exception e) {
                 LOG.warn("Failed to close S3Storage", e);
+            }
+        }
+
+        if (this.stsClient != null) {
+            try {
+                this.stsClient.close();
+            } catch (Exception e) {
+                LOG.warn("Failed to close the STS client", e);
             }
         }
 

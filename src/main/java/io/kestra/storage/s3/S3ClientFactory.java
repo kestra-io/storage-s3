@@ -5,14 +5,19 @@ import java.util.Optional;
 
 import org.apache.commons.lang3.StringUtils;
 
+import jakarta.annotation.Nullable;
 import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
 import software.amazon.awssdk.auth.credentials.AwsCredentials;
 import software.amazon.awssdk.auth.credentials.AwsCredentialsProvider;
 import software.amazon.awssdk.auth.credentials.AwsCredentialsProviderChain;
 import software.amazon.awssdk.auth.credentials.DefaultCredentialsProvider;
+import software.amazon.awssdk.auth.credentials.ContainerCredentialsProvider;
 import software.amazon.awssdk.auth.credentials.EnvironmentVariableCredentialsProvider;
+import software.amazon.awssdk.auth.credentials.InstanceProfileCredentialsProvider;
+import software.amazon.awssdk.auth.credentials.ProfileCredentialsProvider;
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.auth.credentials.SystemPropertyCredentialsProvider;
+import software.amazon.awssdk.core.SdkSystemSetting;
 import software.amazon.awssdk.http.SdkHttpClient;
 import software.amazon.awssdk.http.apache.ApacheHttpClient;
 import software.amazon.awssdk.http.apache.ProxyConfiguration;
@@ -31,7 +36,23 @@ import software.amazon.awssdk.services.sts.model.AssumeRoleRequest;
 
 public final class S3ClientFactory {
 
-    public static S3Client getS3Client(final S3Config s3Config) {
+    /**
+     * Builds the STS client shared by the credential providers, or {@code null} when none needs one. The caller owns it and must close it:
+     * the credential providers do not close the client they are given.
+     */
+    @Nullable
+    public static StsClient getStsClient(final S3Config s3Config) {
+        var proxy = S3ProxySettings.resolve(s3Config.getProxy());
+        if (StringUtils.isNotEmpty(s3Config.getStsRoleArn())) {
+            return stsClient(s3Config, proxy);
+        }
+        if (!hasStaticCredentials(s3Config) && proxy.isPresent() && hasWebIdentity()) {
+            return stsClient(s3Config, proxy);
+        }
+        return null;
+    }
+
+    public static S3Client getS3Client(final S3Config s3Config, @Nullable final StsClient stsClient) {
         var proxy = S3ProxySettings.resolve(s3Config.getProxy());
 
         S3ClientBuilder clientBuilder = S3Client
@@ -49,15 +70,17 @@ public final class S3ClientFactory {
 
         return clientBuilder
             .forcePathStyle(s3Config.isForcePathStyle())
-            .credentialsProvider(getCredentials(s3Config, proxy))
+            .credentialsProvider(getCredentials(s3Config, stsClient))
             .build();
     }
 
-    public static S3AsyncClient getAsyncS3Client(final S3Config s3Config) {
+    public static S3AsyncClient getAsyncS3Client(final S3Config s3Config, @Nullable final StsClient stsClient) {
         var proxy = S3ProxySettings.resolve(s3Config.getProxy());
 
         S3CrtAsyncClientBuilder clientBuilder = S3AsyncClient.crtBuilder();
-        proxy.ifPresent(settings -> clientBuilder.httpConfiguration(crtHttpConfiguration(settings)));
+        if (proxy.isPresent()) {
+            clientBuilder.httpConfiguration(crtHttpConfiguration(proxy.get()));
+        }
 
         if (s3Config.getEndpoint() != null) {
             clientBuilder.endpointOverride(URI.create(s3Config.getEndpoint()));
@@ -69,13 +92,15 @@ public final class S3ClientFactory {
 
         return clientBuilder
             .forcePathStyle(s3Config.isForcePathStyle())
-            .credentialsProvider(getCredentials(s3Config, proxy))
+            .credentialsProvider(getCredentials(s3Config, stsClient))
             .build();
     }
 
     private static SdkHttpClient apacheHttpClient(final Optional<S3ProxySettings> proxy) {
         var builder = ApacheHttpClient.builder();
-        proxy.ifPresent(settings -> builder.proxyConfiguration(apacheProxy(settings)));
+        if (proxy.isPresent()) {
+            builder.proxyConfiguration(apacheProxy(proxy.get()));
+        }
         return builder.build();
     }
 
@@ -111,30 +136,31 @@ public final class S3ClientFactory {
      * credential provider can be resolved from the given config, then a new {@link DefaultCredentialsProvider} is returned.
      *
      * @param config The S3Config.
-     * @param proxy  The resolved proxy, applied to the STS calls.
+     * @param stsClient The shared STS client, non-null when STS is needed (AssumeRole, or web identity through a proxy).
      * @return a new {@link AwsCredentialsProvider}.
      */
-    private static AwsCredentialsProvider getCredentials(final S3Config config, final Optional<S3ProxySettings> proxy) {
+    private static AwsCredentialsProvider getCredentials(final S3Config config, @Nullable final StsClient stsClient) {
         // StsAssumeRoleCredentialsProvider
         if (StringUtils.isNotEmpty(config.getStsRoleArn())) {
-            return stsAssumeRoleCredentialsProvider(config, proxy);
+            return stsAssumeRoleCredentialsProvider(config, stsClient);
         }
 
         // StaticCredentialsProvider
-        if (
-            StringUtils.isNotEmpty(config.getAccessKey()) &&
-                StringUtils.isNotEmpty(config.getSecretKey())
-        ) {
+        if (hasStaticCredentials(config)) {
             return staticCredentialsProvider(config);
         }
 
         // The DefaultCredentialsProvider builds its own STS client for web identity (EKS IRSA), which would bypass the explicit proxy.
-        if (proxy.isPresent() && StringUtils.isNotEmpty(System.getenv("AWS_WEB_IDENTITY_TOKEN_FILE")) && StringUtils.isNotEmpty(System.getenv("AWS_ROLE_ARN"))) {
+        // The chain below is the default one (sdk 2.42.0) with the web identity provider swapped for the proxied one, and without the
+        // DefaultCredentialsProvider as a last resort: it would retry web identity unproxied if the proxied call fails.
+        if (stsClient != null) {
             return AwsCredentialsProviderChain.of(
                 SystemPropertyCredentialsProvider.create(),
                 EnvironmentVariableCredentialsProvider.create(),
-                StsWebIdentityTokenFileCredentialsProvider.builder().stsClient(stsClient(config, proxy)).build(),
-                DefaultCredentialsProvider.builder().build()
+                StsWebIdentityTokenFileCredentialsProvider.builder().stsClient(stsClient).build(),
+                ProfileCredentialsProvider.create(),
+                ContainerCredentialsProvider.builder().build(),
+                InstanceProfileCredentialsProvider.builder().build()
             );
         }
 
@@ -148,6 +174,16 @@ public final class S3ClientFactory {
      * @param config The S3Config.
      * @return a new {@link StaticCredentialsProvider}.
      */
+    private static boolean hasStaticCredentials(final S3Config config) {
+        return StringUtils.isNotEmpty(config.getAccessKey()) && StringUtils.isNotEmpty(config.getSecretKey());
+    }
+
+    // Same resolution as the SDK: environment variables and aws.webIdentityTokenFile / aws.roleArn system properties
+    private static boolean hasWebIdentity() {
+        return SdkSystemSetting.AWS_WEB_IDENTITY_TOKEN_FILE.getStringValue().isPresent()
+            && SdkSystemSetting.AWS_ROLE_ARN.getStringValue().isPresent();
+    }
+
     private static StaticCredentialsProvider staticCredentialsProvider(final S3Config config) {
         final AwsCredentials credentials = AwsBasicCredentials.create(
             config.getAccessKey(),
@@ -160,10 +196,10 @@ public final class S3ClientFactory {
      * Factory method for constructing a new {@link StsAssumeRoleCredentialsProvider} for the given config.
      *
      * @param config The S3Config.
-     * @param proxy  The resolved proxy.
+     * @param stsClient The shared STS client.
      * @return a new {@link StsAssumeRoleCredentialsProvider}.
      */
-    private static StsAssumeRoleCredentialsProvider stsAssumeRoleCredentialsProvider(final S3Config config, final Optional<S3ProxySettings> proxy) {
+    private static StsAssumeRoleCredentialsProvider stsAssumeRoleCredentialsProvider(final S3Config config, final StsClient stsClient) {
         String roleSessionName = config.getStsRoleSessionName();
         roleSessionName = roleSessionName != null ? roleSessionName : "kestra-storage-s3-" + System.currentTimeMillis();
 
@@ -175,7 +211,7 @@ public final class S3ClientFactory {
             .build();
 
         return StsAssumeRoleCredentialsProvider.builder()
-            .stsClient(stsClient(config, proxy))
+            .stsClient(stsClient)
             .refreshRequest(assumeRoleRequest)
             .build();
     }
@@ -189,7 +225,9 @@ public final class S3ClientFactory {
      */
     private static StsClient stsClient(final S3Config config, final Optional<S3ProxySettings> proxy) {
         StsClientBuilder builder = StsClient.builder();
-        proxy.ifPresent(settings -> builder.httpClientBuilder(serviceDefaults -> apacheHttpClient(proxy)));
+        if (proxy.isPresent()) {
+            builder.httpClientBuilder(serviceDefaults -> apacheHttpClient(proxy));
+        }
 
         final String stsEndpointOverride = config.getStsEndpointOverride();
         if (stsEndpointOverride != null) {
