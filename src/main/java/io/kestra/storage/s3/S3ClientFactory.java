@@ -115,7 +115,7 @@ public final class S3ClientFactory {
     }
 
     private static String version() {
-        final String version = S3ClientFactory.class.getPackage().getImplementationVersion();
+        var version = S3ClientFactory.class.getPackage().getImplementationVersion();
         return version != null && !version.isEmpty() ? version : "dev";
     }
 
