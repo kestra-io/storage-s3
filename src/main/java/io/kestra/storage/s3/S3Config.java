@@ -2,6 +2,7 @@ package io.kestra.storage.s3;
 
 import java.time.Duration;
 
+import io.kestra.core.http.client.configurations.ProxyConfiguration;
 import io.kestra.core.models.annotations.PluginProperty;
 
 import io.swagger.v3.oas.annotations.media.Schema;
@@ -35,6 +36,31 @@ public interface S3Config {
     )
     @PluginProperty(group = "advanced")
     String getPath();
+
+    @Schema(
+        title = "HTTP proxy used for all the calls to S3 and STS.",
+        description = """
+            The `type` must be `HTTP` for the proxy to be used (it defaults to `DIRECT`, i.e. no proxy; `SOCKS` is rejected), and an empty `address` also means no proxy. The `port` is required, and `username` and `password` must be set together (Basic authentication).
+            The values are read as is from the server configuration, they are not rendered with Pebble, so use environment placeholders for secrets.
+            When set, this proxy takes precedence over the JVM proxy flags and the `HTTP(S)_PROXY` environment variables, and a custom `endpoint` is proxied too.
+
+            ```yaml
+            kestra:
+              storage:
+                type: s3
+                s3:
+                  bucket: my-bucket
+                  region: eu-west-1
+                  proxy:
+                    type: HTTP
+                    address: proxy.example.com
+                    port: 3128
+                    username: kestra
+                    password: ${S3_PROXY_PASSWORD}
+            ```"""
+    )
+    @PluginProperty(group = "connection")
+    ProxyConfiguration getProxy();
 
     @Schema(
         title = "Access Key Id in order to connect to AWS.",

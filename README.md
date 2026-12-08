@@ -46,6 +46,33 @@ Plugin to store namespace files and temporary task outputs to a private S3 bucke
 ![Kestra orchestrator](https://kestra.io/video.gif)
 
 
+## Configuration
+
+### HTTP proxy
+
+When the S3 and STS endpoints are only reachable through an HTTP proxy (optionally with Basic authentication), set `proxy`. It applies to every client of the storage (S3, S3 CRT transfers and STS) and takes precedence over the JVM proxy flags and the `HTTP(S)_PROXY` environment variables.
+
+```yaml
+kestra:
+  storage:
+    type: s3
+    s3:
+      bucket: my-bucket
+      region: eu-west-1
+      proxy:
+        type: HTTP
+        address: proxy.example.com
+        port: 3128
+        username: kestra
+        password: ${S3_PROXY_PASSWORD}
+```
+
+* `type` must be `HTTP`: it defaults to `DIRECT` (no proxy) and `SOCKS` is rejected.
+* `port` is required, and `username` and `password` must be set together.
+* There is no `nonProxyHosts`: a custom `endpoint` (MinIO, SeaweedFS, ...) goes through the proxy too.
+* Values are read as is from the server configuration (no Pebble rendering).
+
+
 ## Documentation
 * Full documentation can be found under: [kestra.io/docs](https://kestra.io/docs)
 * Documentation for developing a plugin is included in the [Plugin Developer Guide](https://kestra.io/docs/plugin-developer-guide/)

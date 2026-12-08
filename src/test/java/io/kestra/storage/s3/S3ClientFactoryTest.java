@@ -1,5 +1,7 @@
 package io.kestra.storage.s3;
 
+import java.util.Optional;
+
 import org.junit.jupiter.api.Test;
 
 import software.amazon.awssdk.core.ApiName;
@@ -22,7 +24,7 @@ class S3ClientFactoryTest {
             .secretKey("secret")
             .build();
 
-        try (S3Client client = S3ClientFactory.getS3Client(config)) {
+        try (S3Client client = S3ClientFactory.getS3Client(config, Optional.empty(), null)) {
             var suffix = client.serviceClientConfiguration()
                 .overrideConfiguration()
                 .advancedOption(SdkAdvancedClientOption.USER_AGENT_SUFFIX)
