@@ -18,7 +18,11 @@ import software.amazon.awssdk.auth.credentials.InstanceProfileCredentialsProvide
 import software.amazon.awssdk.auth.credentials.ProfileCredentialsProvider;
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.auth.credentials.SystemPropertyCredentialsProvider;
+import software.amazon.awssdk.awscore.AwsRequestOverrideConfiguration;
+import software.amazon.awssdk.core.ApiName;
 import software.amazon.awssdk.core.SdkSystemSetting;
+import software.amazon.awssdk.core.client.config.ClientOverrideConfiguration;
+import software.amazon.awssdk.core.client.config.SdkAdvancedClientOption;
 import software.amazon.awssdk.http.SdkHttpClient;
 import software.amazon.awssdk.http.apache.ApacheHttpClient;
 import software.amazon.awssdk.http.apache.ProxyConfiguration;
@@ -36,6 +40,8 @@ import software.amazon.awssdk.services.sts.auth.StsWebIdentityTokenFileCredentia
 import software.amazon.awssdk.services.sts.model.AssumeRoleRequest;
 
 public final class S3ClientFactory {
+
+    private static final String USER_AGENT_NAME = "kestra-storage-s3";
 
     /**
      * Builds the anonymous STS client that exchanges the web identity token, or {@code null} when none is needed: it is only
@@ -72,6 +78,7 @@ public final class S3ClientFactory {
     public static S3Client getS3Client(final S3Config s3Config, final Optional<S3ProxySettings> proxy, @Nullable final StsClient stsClient) {
         S3ClientBuilder clientBuilder = S3Client
             .builder()
+            .overrideConfiguration(userAgentConfig())
             // Use the httpClientBuilder to delegate the lifecycle management of the HTTP client to the AWS SDK
             .httpClientBuilder(serviceDefaults -> apacheHttpClient(proxy));
 
@@ -87,6 +94,29 @@ public final class S3ClientFactory {
             .forcePathStyle(s3Config.isForcePathStyle())
             .credentialsProvider(getCredentials(s3Config, stsClient))
             .build();
+    }
+
+    private static ClientOverrideConfiguration userAgentConfig() {
+        return ClientOverrideConfiguration.builder()
+            .putAdvancedOption(SdkAdvancedClientOption.USER_AGENT_SUFFIX, USER_AGENT_NAME + "/" + version())
+            .build();
+    }
+
+    // The CRT async client builder has no client-level override, so tag its requests instead.
+    static AwsRequestOverrideConfiguration userAgentRequestConfig() {
+        return AwsRequestOverrideConfiguration.builder()
+            .addApiName(
+                ApiName.builder()
+                    .name(USER_AGENT_NAME)
+                    .version(version())
+                    .build()
+            )
+            .build();
+    }
+
+    private static String version() {
+        var version = S3ClientFactory.class.getPackage().getImplementationVersion();
+        return version != null && !version.isEmpty() ? version : "dev";
     }
 
     public static S3AsyncClient getAsyncS3Client(final S3Config s3Config, final Optional<S3ProxySettings> proxy, @Nullable final StsClient stsClient) {
